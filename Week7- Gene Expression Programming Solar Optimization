@@ -1,0 +1,214 @@
+
+import math
+import random
+import statistics
+
+# 1. Generate Synthetic Solar Panel Dataset (Bengaluru conditions: ~13°N latitude)
+random.seed(42)
+N_SAMPLES = 250
+dataset = []
+
+for _ in range(N_SAMPLES):
+  irr = random.uniform(250, 1000)  # Solar irradiance (W/m²)
+  temp = random.uniform(18, 36)  # Ambient temperature (°C)
+  tilt = random.uniform(0, 45)  # Panel tilt angle (degrees)
+  cloud = random.uniform(0, 0.7)  # Cloud cover (0 to 1)
+
+  # Physics-based ground truth (Optimal fixed tilt near Bengaluru is ~13°–15°)
+  optimal_tilt = 14.0
+  tilt_eff = math.cos(math.radians(tilt - optimal_tilt))
+  temp_loss = 1.0 - 0.004 * max(0.0, temp - 25.0)
+  power = 0.20 * irr * tilt_eff * temp_loss * (1.0 - 0.5 * cloud)
+
+  dataset.append((irr, temp, tilt, cloud, power))
+
+# 2. Gene Expression Programming (GEP) Setup
+FUNCTIONS = ["+", "-", "*", "/"]
+TERMINALS = ["Irr", "Temp", "Tilt", "Cloud", "C1", "C2"]
+HEAD_LEN = 5
+TAIL_LEN = HEAD_LEN + 1  # Formula: h * (max_arity - 1) + 1
+GENE_LEN = HEAD_LEN + TAIL_LEN
+NUM_GENES = 3
+
+
+def safe_div(a, b):
+  return a / b if abs(b) > 1e-6 else 1.0
+
+
+def apply_op(op, a, b):
+  if op == "+":
+    return a + b
+  if op == "-":
+    return a - b
+  if op == "*":
+    return a * b
+  if op == "/":
+    return safe_div(a, b)
+  return 0.0
+
+
+def create_gene():
+  head = [random.choice(FUNCTIONS + TERMINALS) for _ in range(HEAD_LEN)]
+  tail = [random.choice(TERMINALS) for _ in range(TAIL_LEN)]
+  return head + tail
+
+
+def create_individual():
+  return {
+      "genes": [create_gene() for _ in range(NUM_GENES)],
+      "c1": random.uniform(-5.0, 5.0),
+      "c2": random.uniform(-5.0, 5.0),
+      "fitness": float("inf"),
+  }
+
+
+def evaluate_gene(gene, env):
+  # Decode Karva expression tree breadth-first
+  vals = [env.get(sym, 0.0) for sym in gene]
+  children = {}
+  ptr = 1
+
+  for i, sym in enumerate(gene):
+    if sym in FUNCTIONS:
+      children[i] = (ptr, ptr + 1)
+      ptr += 2
+    if ptr >= GENE_LEN:
+      break
+
+  for i in range(GENE_LEN - 1, -1, -1):
+    sym = gene[i]
+    if sym in FUNCTIONS and i in children:
+      left, right = children[i]
+      vals[i] = apply_op(sym, vals[left], vals[right])
+
+  return vals[0]
+
+
+def predict(ind, irr, temp, tilt, cloud):
+  env = {
+      "Irr": irr,
+      "Temp": temp,
+      "Tilt": tilt,
+      "Cloud": cloud,
+      "C1": ind["c1"],
+      "C2": ind["c2"],
+  }
+  return sum(evaluate_gene(g, env) for g in ind["genes"])
+
+
+def format_gene(gene, c1, c2):
+  labels = {
+      "Irr": "Irr",
+      "Temp": "Temp",
+      "Tilt": "Tilt",
+      "Cloud": "Cloud",
+      "C1": f"{c1:.2f}",
+      "C2": f"{c2:.2f}",
+  }
+  vals = [labels.get(s, s) for s in gene]
+  children = {}
+  ptr = 1
+
+  for i, sym in enumerate(gene):
+    if sym in FUNCTIONS:
+      children[i] = (ptr, ptr + 1)
+      ptr += 2
+    if ptr >= GENE_LEN:
+      break
+
+  for i in range(GENE_LEN - 1, -1, -1):
+    sym = gene[i]
+    if sym in FUNCTIONS and i in children:
+      l, r = children[i]
+      vals[i] = f"({vals[l]} {sym} {vals[r]})"
+
+  return vals[0]
+
+
+# 3. Genetic Operators (Crossover & Mutation)
+def crossover(p1, p2):
+  child_genes = []
+  for g1, g2 in zip(p1["genes"], p2["genes"]):
+    split = random.randint(1, GENE_LEN - 1)
+    child_genes.append(g1[:split] + g2[split:])
+  return {
+      "genes": child_genes,
+      "c1": random.choice([p1["c1"], p2["c1"]]),
+      "c2": random.choice([p1["c2"], p2["c2"]]),
+      "fitness": float("inf"),
+  }
+
+
+def mutate(ind, rate=0.07):
+  for g in ind["genes"]:
+    for i in range(GENE_LEN):
+      if random.random() < rate:
+        if i < HEAD_LEN:
+          g[i] = random.choice(FUNCTIONS + TERMINALS)
+        else:
+          g[i] = random.choice(TERMINALS)
+  if random.random() < rate:
+    ind["c1"] += random.gauss(0, 0.5)
+  if random.random() < rate:
+    ind["c2"] += random.gauss(0, 0.5)
+
+
+# 4. Run Evolution
+POP_SIZE = 100
+GENERATIONS = 100
+population = [create_individual() for _ in range(POP_SIZE)]
+
+print("Evolving Solar Optimization Formula...")
+for gen in range(GENERATIONS):
+  for ind in population:
+    sq_errors = [
+        (predict(ind, irr, temp, tilt, cloud) - actual) ** 2
+        for irr, temp, tilt, cloud, actual in dataset
+    ]
+    ind["fitness"] = math.sqrt(statistics.mean(sq_errors))  # RMSE
+
+  population.sort(key=lambda x: x["fitness"])
+
+  if gen % 20 == 0 or gen == GENERATIONS - 1:
+    print(f"Gen {gen:3d} | Best RMSE: {population[0]['fitness']:.4f} W")
+
+  # Elitism: carry top 4 individuals directly to next generation
+  next_gen = [
+      {
+          "genes": [g[:] for g in ind["genes"]],
+          "c1": ind["c1"],
+          "c2": ind["c2"],
+          "fitness": ind["fitness"],
+      }
+      for ind in population[:4]
+  ]
+
+  while len(next_gen) < POP_SIZE:
+    p1 = min(random.sample(population, 4), key=lambda x: x["fitness"])
+    p2 = min(random.sample(population, 4), key=lambda x: x["fitness"])
+    child = crossover(p1, p2)
+    mutate(child, 0.06)
+    next_gen.append(child)
+
+  population = next_gen
+
+# 5. Output Discovered Formula & Find Optimal Tilt Angle
+best = population[0]
+formula = " + ".join(
+    format_gene(g, best["c1"], best["c2"]) for g in best["genes"]
+)
+
+print("\n--- Discovered Mathematical Formula ---")
+print(f"Power = {formula}")
+
+# Test tilt angles from 0° to 45° on a clear afternoon (850 W/m², 30°C, 10% clouds)
+angle_results = [
+    (angle, predict(best, 850.0, 30.0, float(angle), 0.1))
+    for angle in range(46)
+]
+best_angle, max_power = max(angle_results, key=lambda x: x[1])
+
+print(
+    f"\nOptimal Tilt Angle (at 850 W/m², 30°C, 10% cloud): {best_angle}°"
+)
+print(f"Predicted Max Power Output: {max_power:.2f} W")
